@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Chromium: Debian's chromium as a window on the page's Wayland desktop
 // (wayland.ts). The kw layer's /etc/chromium.d/kw-wayland gives it
-// --ozone-platform=wayland and dark mode; Mesa's EGL (libegl1,
+// --ozone-platform=wayland and takes the launcher's appearance preference.
+// Mesa's EGL (libegl1,
 // libegl-mesa0), which the package does not pull in, lets its GPU process
 // run on guest GL (virgl), else it renders in software (.agents/web.md,
 // Wayland desktop). The largest app here: about 700 MiB installed, 180 MiB
@@ -50,8 +51,9 @@ export default {
 	icon: { svg: '<path d="M3.7 6.42A10 10 0 0 1 20.98 7.6H12a4.4 4.4 0 0 0-3.81 6.6Z"/><path opacity=".75" d="M20.98 7.6a10 10 0 0 1-9.66 14.38l4.49-7.78A4.4 4.4 0 0 0 12 7.6Z"/><path opacity=".5" d="M11.32 21.98A10 10 0 0 1 3.7 6.42l4.49 7.78a4.4 4.4 0 0 0 7.62 0Z"/><circle cx="12" cy="12" r="3.4"/>' },
 	colors: ["#60a5fa", "#1e3a8a"],
 	...chromiumRuntime,
-	// Read when it launches (run.sh): the scale for the workspace then.
+	// Read the host appearance and workspace scale when the app launches.
 	get commands() {
-		return [chromiumCommand("--disable-background-networking")];
+		const appearance = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+		return [`KW_CHROMIUM_APPEARANCE=${appearance} ${chromiumCommand("--disable-background-networking")}`];
 	},
 } satisfies TerminalApp;

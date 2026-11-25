@@ -16,8 +16,9 @@
 # without a Wayland backend. The page's desktop is dark, so apps are asked
 # for their dark variant: GTK by /etc/gtk-3.0 and gtk-4.0/settings.ini,
 # libadwaita (which ignores that setting and would ask a settings portal,
-# and none runs) by ADW_DEBUG_COLOR_SCHEME, Chromium by its flag. Debian's chromium wrapper takes its flag from
-# /etc/chromium.d/kw-wayland instead (it clears CHROMIUM_FLAGS).
+# and none runs) by ADW_DEBUG_COLOR_SCHEME. Debian's chromium wrapper
+# reads /etc/chromium.d/kw-wayland (it clears CHROMIUM_FLAGS), which gives
+# the Chromium tile the host's appearance at launch.
 # Shell builtins only: every shell start reads this. [ -O / ] is root
 # ($UID is bash's only).
 
