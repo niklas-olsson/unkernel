@@ -350,9 +350,11 @@ deploying the page needs no kernel toolchain.
   Alpine boots in 48 MiB.
 - Keyboard shortcuts (`keys.ts`, described at its top; its `COMMANDS`
   table is what Settings' Keyboard section and the shortcuts HUD list):
-  Ctrl-A is a prefix as in GNU screen, and ⌘A too on Apple devices (it
-  takes nothing from the guest; ⌘ may stay held for the key); Ctrl-A
-  twice sends one Ctrl-A on. Digits are terminals, as windows are in
+  Ctrl-A is a prefix as in GNU screen, ⌘J on Apple devices (where Ctrl-A
+  always reaches the guest and ⌘A is select all; "Ctrl-A" in these docs
+  stands for either); Ctrl-A
+  twice sends one Ctrl-A on (⌘J twice only disarms), and in a text field
+  with text in it Ctrl-A is select all. Digits are terminals, as windows are in
   screen and tmux (0 the console; also Ctrl-Shift-digit, which terminals
   and browsers leave unused), and the arrows snap the focused window, so
   new shortcuts use letters. A new tab is n or c (as in tmux), a new
@@ -440,7 +442,9 @@ deploying the page needs no kernel toolchain.
   the llama.cpp and Ollama apps' scripts, and /claude, /nodejs, /opencode,
   /astral and /github/astral-sh/uv by the install shim, only where the
   name resolves to a routed address (it checks nothing against a
-  checksum); the Ubuntu app's tarball is the page's own fetch of /ubuntu; `?routes=0` sends them
+  checksum), and /ppa (Launchpad) and /ports (ports.ubuntu.com) by VLC's
+  script, where it does too; the Ubuntu app's tarball is the page's own
+  fetch of /ubuntu, VLC's libraries of /ports; `?routes=0` sends the guest's
   through Wisp too). A page served from an origin outside the
   Wisp server's allow list needs its own Wisp server (js.md). A `ws://`
   server is blocked as mixed content on an `https://` page.
@@ -591,8 +595,8 @@ deploying the page needs no kernel toolchain.
   tile per other open window (`#dock-terminal-K`, `#dock-display`,
   `#dock-preview`, ...), and while wland's relay is connected
   `#dock-wayland` (Ctrl-A w). Pins (`pins.ts`): localStorage `kw.pins`, an
-  ordered list of app ids and `group:<id>` (by default Terminal, the Browsers,
-  AI, Desktop, Graphics and Games groups, and Settings), changed from the
+  ordered list of app ids and `group:<id>` (by default Terminal and
+  Settings), changed from the
   tiles' and the launcher's menus (Keep in Dock, Remove from Dock, Move
   Left, Move Right); an entry the registry no longer has is kept but not
   shown. A pinned app's tile stands for its window (`appwindows.ts`
@@ -1257,7 +1261,8 @@ answered at the kernel's next yield.
   window maps focused unless it maps minimized. display.ts takes keys only
   while the Display window has the WM's focus, and the terminals ignore
   wland's elements (termtabs.ts); the page's shortcuts (Ctrl-A) still
-  come first, and Ctrl-A Ctrl-A sends Ctrl-A on to the app. Ctrl-A w and
+  come first, and Ctrl-A Ctrl-A sends Ctrl-A on to the app (on Apple
+  devices one Ctrl-A does). Ctrl-A w and
   the Dock's `#dock-wayland` (there while the relay is connected: the
   store's `wayland.attached`) go to the top Wayland window (restoring the
   top one when all are minimized), or, from a focused one, back to the
@@ -1431,7 +1436,7 @@ answered at the kernel's next yield.
   mesa-utils; `needs.wayland`) runs `es2gears_wayland` after `eglinfo -B
   -p wayland`; its README suggests glmark2-es2-wayland and
   gtk4-widget-factory (GTK 4). Other Wayland apps are in the Browsers,
-  Desktop and Games groups: SDL games (what they share: `apps/sdlwl.ts`), X11 apps in
+  Desktop, Games, Media and Tools groups: SDL games (what they share: `apps/sdlwl.ts`), X11 apps in
   one rootful Xwayland window with twm (`apps/xwl.ts`). Started from the
   launcher, a Wayland app's terminal is its log (`launcher.ts`): its tab
   opens selected, as any app's, and shows until the app's window maps and
@@ -1583,7 +1588,7 @@ answered at the kernel's next yield.
   item, Escape), the wheel, a drag selection (the primary selection) and
   Ctrl+C and Ctrl+V with wl-copy and wl-paste, on the GPU path and with
   `?wlgpu=0` (`page-check.mjs --firefox`). Ctrl+A is the page's prefix
-  there as everywhere (Ctrl-A Ctrl-A sends it on). Guest memory with
+  there as everywhere but on Apple devices (Ctrl-A Ctrl-A sends it on). Guest memory with
   Firefox on a page: 730 MiB used of 1978, its processes' RSS 1.4 GiB
   (shared pages counted in each).
 - Chromium (Debian's chromium 156, 2026-11-22, headless Chromium on
@@ -2263,7 +2268,9 @@ sends Access-Control-Allow-Origin such as releases.fx.sh, is a direct
 API (`kw-files-v1`), then pushes it with one `vm.exec()` (through a
 `.part` file, size checked). A failure is a line in the installer's log,
 not fatal, so the app's script checks the file itself and downloads it
-when it is missing (Ubuntu does). On 2026-11-15 (Node, the default Wisp
+when it is missing (Ubuntu does). A `bundle` is many files fetched so,
+each from its `mirror` (a CORS site, `fetch()`) first when it names one
+(VLC). On 2026-11-15 (Node, the default Wisp
 server) the riscv64 Ubuntu Base tarball (31 MB) took 1.5 to 4.4 s to
 fetch and 0.2 s to push; the arm64 26.10 one (35 MB) took 0.3 s to push
 (Node SDK, 2026-11-18). Launch failures are toasts. The installer is
