@@ -3,4 +3,4 @@ packages:
 minimumReleaseAgeExclude:
   - wland
 patchedDependencies:
-  wland@0.1.0-261124-3c987e5: patches/wland@0.1.0-261124-3c987e5.patch
+  wland@0.1.0-261125-0023837: patches/wland@0.1.0-261125-0023837.patch
