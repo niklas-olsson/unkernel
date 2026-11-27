@@ -151,7 +151,11 @@ export class FileBase implements DiskBase {
 
 	read(off: number, len: number): Uint8Array {
 		const buf = new Uint8Array(len);
-		fs.readSync(this.fd, buf, 0, len, off);
+		for (let done = 0; done < len;) {
+			const n = fs.readSync(this.fd, buf, done, len - done, off + done);
+			if (!n) break; // EOF: the rest of the zero-initialized buffer stays zero.
+			done += n;
+		}
 		return buf;
 	}
 
@@ -205,7 +209,14 @@ export async function createImageFromKwsparse(path: string, bytes: Uint8Array | 
 	const fd = fs.openSync(tmp, "wx");
 	try {
 		fs.ftruncateSync(fd, img.size);
-		img.indices.forEach((b, i) => fs.writeSync(fd, img.block(i), 0, img.blockSize, b * img.blockSize));
+		img.indices.forEach((b, i) => {
+			const block = img.block(i);
+			for (let done = 0; done < block.length;) {
+				const n = fs.writeSync(fd, block, done, block.length - done, b * img.blockSize + done);
+				if (!n) throw new Error("creating data image: write made no progress");
+				done += n;
+			}
+		});
 		fs.fsyncSync(fd);
 		fs.closeSync(fd);
 	} catch (e) {
