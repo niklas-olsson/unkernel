@@ -124,12 +124,16 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 		let guestEnded = false, closing = false, dead = false, running = false, scheduled = false;
 		let paused = false, wake: (() => void) | null = null;
 		let ctl: AbortController | null = null;
+		let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
 		const emit = (b: Uint8Array | string) => { if (!dead) ev.onData(typeof b === "string" ? enc.encode(b) : b); };
 		const kill = () => {
 			dead = true;
 			conns.delete(abortAll);
 			ctl?.abort();
+			// A function route need not wire the request signal into its body.
+			// Cancel our reader too, including a read waiting for the next chunk.
+			activeReader?.cancel().catch(() => {});
 			wake?.();
 		};
 		const finish = (err: Error | null) => {
@@ -213,7 +217,7 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 				if (chunked) emit("0\r\n\r\n");
 				return;
 			}
-			const reader = res.body.getReader();
+			const reader = (activeReader = res.body.getReader());
 			try {
 				for (;;) {
 					while (paused && !dead) await new Promise<void>((r) => { wake = r; });
@@ -234,6 +238,8 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 				finish(e instanceof Error ? e : new Error(String(e)));
 			} finally {
 				if (dead) reader.cancel().catch(() => {});
+				activeReader = null;
+				reader.releaseLock();
 				if (ctl === c) ctl = null;
 			}
 		}

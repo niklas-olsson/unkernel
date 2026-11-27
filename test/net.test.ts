@@ -308,3 +308,131 @@ test("Wisp handshake headers: the Node entry sends Origin: http://localhost, ove
 		srv.close();
 	}
 });
+
+for (const mode of ["destroy", "close", "paused", "rejecting cancel"] as const) {
+	test(`fetch routes: ${mode} cancels a pending response read and releases its source`, async (t) => {
+		let pulled!: () => void;
+		const pending = new Promise<void>((r) => { pulled = r; });
+		let source!: ReadableStreamDefaultController<Uint8Array>, signal!: AbortSignal;
+		let body!: ReadableStream<Uint8Array>, cancels = 0, calls = 0;
+		const backend = fetchRoutes(undefined, { "fixture.test": (req) => {
+			calls++;
+			signal = req.signal;
+			body = new ReadableStream<Uint8Array>({
+				start(c) { source = c; },
+				pull() { pulled(); },
+				cancel() {
+					cancels++;
+					if (mode === "rejecting cancel") return Promise.reject(new Error("source cleanup failed"));
+				},
+			}, { highWaterMark: 0 });
+			return new Response(body);
+		} });
+		const wire: string[] = [], closeErrors: Array<Error | null> = [];
+		const c = backend.connect({ host: "fixture.test", port: 80 }, {
+			onConnect() {}, onData(b) { wire.push(new TextDecoder().decode(b)); }, onDrain() {}, onEnd() {},
+			onClose(e) { closeErrors.push(e); },
+		});
+		t.after(() => { backend.close(); try { source.close(); } catch {} });
+		// A queued request must not run after this connection is destroyed.
+		c.write(new TextEncoder().encode("GET /slow HTTP/1.1\r\nHost: fixture.test\r\n\r\nGET /later HTTP/1.1\r\nHost: fixture.test\r\n\r\n"));
+		await pending;
+		assert.equal(body.locked, true);
+		const before = wire.join("");
+		if (mode === "paused") c.pause();
+		if (mode === "close" || mode === "paused") backend.close();
+		else c.destroy();
+		await new Promise((r) => setImmediate(r));
+		assert.equal(signal.aborted, true);
+		assert.equal(cancels, 1, "cancel the reader even while read() waits for the next chunk");
+		assert.equal(body.locked, false, "return the body reader lock after the read settles");
+		assert.equal(wire.join(""), before, "no terminal chunk or later answer after disconnect");
+		assert.equal(calls, 1, "queued work is discarded");
+		assert.equal(closeErrors.length, mode === "close" || mode === "paused" ? 1 : 0);
+		c.destroy(); backend.close();
+		assert.equal(cancels, 1, "cleanup is idempotent");
+	});
+}
+
+test("fetch routes: backpressure and ordered responses survive reader cleanup", async (t) => {
+	const bodies: ReadableStream<Uint8Array>[] = [];
+	let pulls = 0, cancels = 0, paused!: () => void, ended!: () => void;
+	const atHead = new Promise<void>((r) => { paused = r; });
+	const closed = new Promise<void>((r) => { ended = r; });
+	const backend = fetchRoutes(undefined, { "fixture.test": (req) => {
+		const body = new ReadableStream<Uint8Array>({
+			pull(c) { pulls++; c.enqueue(new TextEncoder().encode(new URL(req.url).pathname)); c.close(); },
+			cancel() { cancels++; },
+		}, { highWaterMark: 0 });
+		bodies.push(body);
+		return new Response(body);
+	} });
+	t.after(() => backend.close());
+	let wire = "", heads = 0;
+	const c = backend.connect({ host: "fixture.test", port: 80 }, {
+		onConnect() {}, onDrain() {}, onEnd() {},
+		onData(b) {
+			const text = new TextDecoder().decode(b); wire += text;
+			if (text.startsWith("HTTP/") && heads++ === 0) { c.pause(); paused(); }
+		},
+		onClose(error) { assert.equal(error, null); ended(); },
+	});
+	c.write(new TextEncoder().encode("GET /first HTTP/1.1\r\nHost: fixture.test\r\n\r\nGET /second HTTP/1.1\r\nHost: fixture.test\r\nConnection: close\r\n\r\n"));
+	await atHead;
+	await new Promise((r) => setImmediate(r));
+	assert.equal(pulls, 0, "a paused connection does not consume the body");
+	c.resume();
+	await closed;
+	assert.equal(wire, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n6\r\n/first\r\n0\r\n\r\n" +
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7\r\n/second\r\n0\r\n\r\n");
+	assert.equal(pulls, 2);
+	assert.equal(cancels, 0, "successful responses are not canceled");
+	assert.ok(bodies.every((body) => !body.locked));
+});
+
+test("fetch routes: a response arriving after disconnect is canceled without reading", async (t) => {
+	let arrive!: (res: Response) => void, called!: () => void, cancels = 0, pulls = 0;
+	const waiting = new Promise<void>((r) => { called = r; });
+	const backend = fetchRoutes(undefined, { "fixture.test": () => { called(); return new Promise((r) => { arrive = r; }); } });
+	t.after(() => backend.close());
+	const c = backend.connect({ host: "fixture.test", port: 80 }, {
+		onConnect() {}, onDrain() {}, onEnd() {}, onClose() {}, onData() { assert.fail("no reply after disconnect"); },
+	});
+	c.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: fixture.test\r\n\r\n"));
+	await waiting; c.destroy();
+	const body = new ReadableStream<Uint8Array>({ pull() { pulls++; }, cancel() { cancels++; } }, { highWaterMark: 0 });
+	arrive(new Response(body));
+	await new Promise((r) => setImmediate(r));
+	assert.equal(cancels, 1); assert.equal(pulls, 0); assert.equal(body.locked, false);
+});
+
+test("fetch routes: a failed source releases its reader and a later connection still works", async (t) => {
+	const failure = new Error("source read failed"), bodies: ReadableStream<Uint8Array>[] = [];
+	const backend = fetchRoutes(undefined, { "fixture.test": (req) => {
+		const body = new ReadableStream<Uint8Array>({
+			pull(c) {
+				if (new URL(req.url).pathname === "/fail") c.error(failure);
+				else { c.enqueue(new TextEncoder().encode("retry-ok")); c.close(); }
+			},
+		}, { highWaterMark: 0 });
+		bodies.push(body);
+		return new Response(body);
+	} });
+	t.after(() => backend.close());
+	const request = (path: string) => new Promise<{ error: Error | null; wire: string }>((resolve) => {
+		let wire = "";
+		const c = backend.connect({ host: "fixture.test", port: 80 }, {
+			onConnect() {}, onDrain() {}, onEnd() {},
+			onData(b) { wire += new TextDecoder().decode(b); },
+			onClose(error) { resolve({ error, wire }); },
+		});
+		c.write(new TextEncoder().encode(`GET ${path} HTTP/1.1\r\nHost: fixture.test\r\nConnection: close\r\n\r\n`));
+	});
+	const failed = await request("/fail");
+	assert.equal(failed.error, failure);
+	assert.equal(bodies[0]!.locked, false);
+	const retry = await request("/retry");
+	assert.equal(retry.error, null);
+	assert.match(retry.wire, /\r\n8\r\nretry-ok\r\n0\r\n\r\n$/);
+	assert.equal(bodies[1]!.locked, false);
+});
