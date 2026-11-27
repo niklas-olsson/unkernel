@@ -11,6 +11,7 @@
 // Skips what is not built (kernel/build.sh base, kernel/build.sh distro).
 // The images are copied to a temporary directory first, so a rebuild while
 // the tests run does not matter, and checked byte for byte at the end.
+import "./distro-concurrent.test.mjs";
 import test, { after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

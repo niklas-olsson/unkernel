@@ -14,8 +14,9 @@
 // `new URL(..., import.meta.url)` stays in the entry module.
 
 import { createHash } from "node:crypto";
-import { closeSync, createWriteStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DistroIndex, DistroIndexEntry } from "../core/distro.ts";
@@ -129,6 +130,114 @@ function checkIndex(j: unknown, where: string): DistroIndex {
 	return ix;
 }
 
+/** An in-process transfer has one owner; callers subscribe with their own signal and observer. */
+class ImageDownload {
+	readonly controller = new AbortController();
+	readonly observers = new Set<(loaded: number) => void>();
+	readonly done: Promise<void>;
+	loaded: number | undefined;
+	finished = false;
+	readonly forget: () => void;
+
+	constructor(key: string, file: string, url: string, entry: DistroIndexEntry, offlineHelp: string) {
+		this.forget = () => { if (imageDownloads.get(key) === this) imageDownloads.delete(key); };
+		// Start after the first subscriber is registered, including its abort listener.
+		this.done = Promise.resolve().then(() => downloadImage(file, url, entry, offlineHelp, this.controller.signal, (loaded) => {
+			this.loaded = loaded;
+			for (const notify of this.observers) notify(loaded);
+		})).finally(() => { this.finished = true; this.forget(); });
+	}
+
+	subscribe(name: string, file: string, url: string, entry: DistroIndexEntry, opts: FetchDistroOptions): Promise<string> {
+		return new Promise((resolve, reject) => {
+			let active = true;
+			const detach = () => {
+				active = false;
+				this.observers.delete(notify);
+				opts.signal?.removeEventListener("abort", abort);
+			};
+			const fail = (reason: unknown) => {
+				if (!active) return;
+				detach();
+				if (!this.finished && this.observers.size === 0) {
+					// A new caller can retry while this owner's streams are closing.
+					this.forget();
+					this.controller.abort(reason);
+					// The last subscriber waits for cleanup, but keeps its own reason.
+					this.done.then(() => reject(reason), () => reject(reason));
+				} else reject(reason);
+			};
+			const abort = () => fail(opts.signal!.reason);
+			const notify = (loaded: number) => {
+				if (!active) return;
+				try { opts.onProgress?.({ stage: "download", name, file: entry.file, url, path: file, loaded, total: entry.size }); }
+				catch (e) { fail(e); }
+			};
+			this.observers.add(notify);
+			opts.signal?.addEventListener("abort", abort, { once: true });
+			if (opts.signal?.aborted) abort();
+			else if (this.loaded !== undefined) notify(this.loaded); // cumulative bytes for a late joiner
+			this.done.then(() => {
+				if (!active) return;
+				detach(); // publication has completed; aborting from done cannot undo it
+				try { opts.onProgress?.({ stage: "done", name, file: entry.file, url, path: file, cached: false }); }
+				catch (e) { reject(e); return; }
+				resolve(file);
+			}, (e) => { if (active) { detach(); reject(e); } });
+		});
+	}
+}
+
+const imageDownloads = new Map<string, ImageDownload>();
+
+/** Download, hash, close the writer and publish, touching only this transfer's temporary directory. */
+async function downloadImage(file: string, url: string, entry: DistroIndexEntry, offlineHelp: string,
+	signal: AbortSignal, progress: (loaded: number) => void): Promise<void> {
+	signal.throwIfAborted();
+	mkdirSync(path.dirname(file), { recursive: true });
+	const temporary = mkdtempSync(`${file}.part-`), part = path.join(temporary, "image");
+	try {
+		let r: Response;
+		try { r = await fetch(url, { signal }); }
+		catch (e) {
+			signal.throwIfAborted();
+			throw new DistroFetchError(`cannot download ${url}: ${(e as Error)?.message ?? e}; ${offlineHelp}`, { offline: true, cause: e });
+		}
+		if (!r.ok || !r.body) {
+			await r.body?.cancel().catch(() => {});
+			throw new DistroFetchError(`GET ${url}: ${r.status} ${r.statusText}`.trim());
+		}
+		const hash = createHash("sha256");
+		let loaded = 0, writeError: Error | undefined, sourceError: unknown;
+		const out = createWriteStream(part);
+		out.once("error", (e) => { writeError = e; });
+		try {
+			// pipeline observes writer errors, respects backpressure, and closes
+			// both ends before the temporary file is published or removed.
+			await pipeline(r.body, async function* (source) {
+				try {
+					progress(loaded);
+					for await (const chunk of source) {
+						hash.update(chunk);
+						loaded += chunk.length;
+						yield chunk;
+						progress(loaded);
+					}
+				} catch (e) { sourceError = e; throw e; }
+			}, out, { signal });
+		} catch (e) {
+			signal.throwIfAborted();
+			if (writeError && writeError !== sourceError) throw new DistroFetchError(`cannot write ${file}: ${writeError.message}`, { cause: writeError });
+			throw new DistroFetchError(`download of ${url} broke off after ${mib(loaded)}: ${(e as Error)?.message ?? e}; ${offlineHelp}`, { offline: true, cause: e });
+		}
+		signal.throwIfAborted();
+		const sum = hash.digest("hex");
+		if (loaded !== entry.size || sum !== entry.sha256)
+			throw new DistroFetchError(`${url}: got ${loaded} bytes with SHA-256 ${sum}, distros.json says ${entry.size} bytes, ${entry.sha256}`);
+		renameSync(part, file);
+	} finally { rmSync(temporary, { recursive: true, force: true }); }
+}
+
 /**
  * The distro `name` as a local image file (see the top). `root` is the
  * package root (the directory with package.json).
@@ -166,10 +275,14 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 		const text = await r.text();
 		index = checkIndex(JSON.parse(text), `${new URL("distros.json", base)}`);
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(`${indexFile}.tmp`, text);
-		renameSync(`${indexFile}.tmp`, indexFile);
+		const temporary = mkdtempSync(`${indexFile}.part-`);
+		try {
+			const part = path.join(temporary, "index");
+			writeFileSync(part, text);
+			renameSync(part, indexFile);
+		} finally { rmSync(temporary, { recursive: true, force: true }); }
 	} catch (e) {
-		if (opts.signal?.aborted) throw e;
+		opts.signal?.throwIfAborted();
 		if (!existsSync(indexFile)) {
 			const http = e instanceof DistroFetchError;
 			throw new DistroFetchError(http ? `${(e as Error).message}: no distro images for this release at ${base}`
@@ -193,43 +306,15 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 		rmSync(file, { force: true });
 	}
 
-	// Download into a part file, hashing on the way, then check and rename.
-	mkdirSync(dir, { recursive: true });
-	const part = `${file}.part-${process.pid}`;
-	try {
-		let r: Response;
-		try {
-			r = await fetch(url, { signal: opts.signal });
-		} catch (e) {
-			if (opts.signal?.aborted) throw e;
-			throw new DistroFetchError(`cannot download ${url}: ${(e as Error).message}; ${offlineHelp}`, { offline: true, cause: e });
-		}
-		if (!r.ok || !r.body) throw new DistroFetchError(`GET ${url}: ${r.status} ${r.statusText}`.trim());
-		const hash = createHash("sha256"), out = createWriteStream(part);
-		let loaded = 0;
-		progress({ stage: "download", name, file: entry.file, url, path: file, loaded, total: entry.size });
-		try {
-			for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
-				hash.update(chunk);
-				loaded += chunk.length;
-				if (!out.write(chunk)) await new Promise<void>((res) => out.once("drain", () => res()));
-				progress({ stage: "download", name, file: entry.file, url, path: file, loaded, total: entry.size });
-			}
-		} catch (e) {
-			if (opts.signal?.aborted) throw e;
-			throw new DistroFetchError(`download of ${url} broke off after ${mib(loaded)}: ${(e as Error).message}; ${offlineHelp}`, { offline: true, cause: e });
-		} finally {
-			await new Promise<void>((res, rej) => out.end((err?: Error | null) => (err ? rej(err) : res())));
-		}
-		const sum = hash.digest("hex");
-		if (loaded !== entry.size || sum !== entry.sha256)
-			throw new DistroFetchError(`${url}: got ${loaded} bytes with SHA-256 ${sum}, distros.json says ${entry.size} bytes, ${entry.sha256}`);
-		renameSync(part, file);
-	} finally {
-		rmSync(part, { force: true });
+	opts.signal?.throwIfAborted();
+	// Share only an identical artifact at the same destination in this process.
+	const key = JSON.stringify([path.resolve(file), url, entry.size, entry.sha256]);
+	let download = imageDownloads.get(key);
+	if (!download) {
+		download = new ImageDownload(key, file, url, entry, offlineHelp);
+		imageDownloads.set(key, download);
 	}
-	progress({ stage: "done", name, file: entry.file, url, path: file, cached: false });
-	return file;
+	return download.subscribe(name, file, url, entry, opts);
 }
 
 /** fetchDistroFrom() for the package at the `root` URL (an entry's `new URL("..", import.meta.url)`). */
