@@ -632,6 +632,7 @@ class Session {
 	#running = false;
 	#pumping: Promise<void> = Promise.resolve();
 	#encoder: TextEncoder | undefined;
+	#sending: Promise<void> = Promise.resolve();
 
 	constructor(conn: VsockConnection, reader: ReadableStreamDefaultReader<Uint8Array>, writer: WritableStreamDefaultWriter<Uint8Array | string>,
 		parser: TtyFrameParser, opened: Opened) {
@@ -769,19 +770,36 @@ class Session {
 		this.#conn.close();
 	}
 
-	protected send(frame: Uint8Array): Promise<void> {
+	/** Queue complete operations, not every frame of a large input. */
+	#enqueue(send: () => Promise<void>): Promise<void> {
+		const p = this.#sending.then(send);
+		this.#sending = p.catch(() => {});
+		return p;
+	}
+
+	#writeFrame(frame: Uint8Array): Promise<void> {
 		return this.#writer.write(frame).catch((e) => {
 			throw new PtyError("EPIPE", `kwtty: ${this.#done ? "the session has ended" : "the connection failed"}`, e);
 		});
 	}
 
-	/** DATA frames of at most TTY_MAX_WRITE bytes. */
-	protected sendData(data: Uint8Array | string): Promise<void> {
-		const bytes = typeof data === "string" ? (this.#encoder ??= new TextEncoder()).encode(data) : data;
+	protected send(frame: Uint8Array): Promise<void> {
+		return this.#enqueue(() => this.#writeFrame(frame));
+	}
+
+	/** DATA frames of at most TTY_MAX_WRITE bytes, made only as the writer takes them. */
+	protected sendData(data: Uint8Array | string, capture = false): Promise<void> {
 		if (this.#done) return Promise.reject(new PtyError("EPIPE", "kwtty: the session has ended"));
-		const sent: Promise<void>[] = [];
-		for (let i = 0; i < bytes.length; i += TTY_MAX_WRITE) sent.push(this.send(encodeTtyFrame(TTY_DATA, bytes.subarray(i, i + TTY_MAX_WRITE))));
-		return Promise.all(sent).then(() => {});
+		if (!data.length) return Promise.resolve();
+		let bytes: Uint8Array;
+		if (typeof data === "string") bytes = (this.#encoder ??= new TextEncoder()).encode(data);
+		else bytes = capture ? new Uint8Array(data) : data;
+		return this.#enqueue(async () => {
+			for (let i = 0; i < bytes.length; i += TTY_MAX_WRITE) {
+				if (this.#done) throw new PtyError("EPIPE", "kwtty: the session has ended");
+				await this.#writeFrame(encodeTtyFrame(TTY_DATA, bytes.subarray(i, i + TTY_MAX_WRITE)));
+			}
+		});
 	}
 
 	protected sendSignal(signal: string): void {
@@ -844,7 +862,8 @@ class PtySession extends Session implements Pty {
 	}
 
 	write(data: Uint8Array | string): Promise<void> {
-		return this.sendData(data);
+		// Pty.write() captures bytes at the call, even when an earlier write is blocked.
+		return this.sendData(data, true);
 	}
 
 	resize(cols: number, rows: number, xpixel?: number, ypixel?: number): void {

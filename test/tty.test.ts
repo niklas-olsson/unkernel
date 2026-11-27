@@ -58,6 +58,10 @@ class FakeConn implements VsockConnection {
 	raw = new Uint8Array(0);
 	/** The host closed its writable (a half-close). */
 	writeClosed = false;
+	/** A cooperative slow sink, set by the bounded-write controls after OPENED. */
+	writeHold: Promise<void> | undefined;
+	submittedDataFrames = 0;
+	submittedDataBytes = 0;
 	#in = new Uint8Array(0);
 	#frameWaiters: Array<() => void> = [];
 	#out: Uint8Array[] = [];
@@ -78,14 +82,21 @@ class FakeConn implements VsockConnection {
 			},
 		}, { highWaterMark: 0 });
 		this.writable = new WritableStream<Uint8Array | string>({
-			write: (chunk) => {
+			write: async (chunk) => {
+				if (this.writeHold) await this.writeHold;
 				if (this.hostEnd || this.#eof) throw new VsockError("EPIPE", "the connection is closed");
 				this.#receive(typeof chunk === "string" ? enc.encode(chunk) : chunk);
 			},
 			close: () => {
 				this.writeClosed = true;
 			},
-		});
+		}, { highWaterMark: 1, size: (chunk) => {
+			if (chunk instanceof Uint8Array && chunk[0] === 2) {
+				this.submittedDataFrames++;
+				this.submittedDataBytes += chunk.byteLength;
+			}
+			return 1;
+		} });
 	}
 
 	#receive(b: Uint8Array): void {
@@ -166,7 +177,7 @@ class FakeConn implements VsockConnection {
 }
 
 /** A Vsock whose connect() is refused `refuse` times, hangs (no answer until its timeout) with `hang`, then gives FakeConns. */
-function fakeVsock(opts: { refuse?: number; hang?: boolean } = {}) {
+function fakeVsock(opts: { refuse?: number; hang?: boolean; connection?: (c: FakeConn) => void } = {}) {
 	const conns: FakeConn[] = [];
 	const waiters: Array<(c: FakeConn) => void> = [];
 	const calls: Array<{ port: number; timeout?: number }> = [];
@@ -189,6 +200,7 @@ function fakeVsock(opts: { refuse?: number; hang?: boolean } = {}) {
 				throw new VsockError("ETIMEDOUT", "no answer");
 			}
 			const c = new FakeConn(port);
+			opts.connection?.(c);
 			const w = waiters.shift();
 			if (w) w(c);
 			else conns.push(c);
@@ -297,6 +309,9 @@ test("write(): UTF-8, DATA frames of at most 4096 bytes, nothing for an empty wr
 	await s.write(data);
 	await s.write("");
 	await s.write(new Uint8Array(0));
+	const transferred = new Uint8Array(4);
+	structuredClone(transferred.buffer, { transfer: [transferred.buffer] });
+	await s.write(transferred);
 	await s.write("héllo");
 	const frames = (await c.waitFrames(5)).slice(1);
 	assert.equal(frames.length, 4);
@@ -304,6 +319,7 @@ test("write(): UTF-8, DATA frames of at most 4096 bytes, nothing for an empty wr
 	assert.deepEqual(cat(...frames.slice(0, 3).map((x) => x.payload)), data);
 	assert.equal(dec.decode(frames[3]!.payload), "héllo");
 	await s.close();
+	await assert.rejects(s.write(transferred), isPtyError("EPIPE"));
 });
 
 test("resize(): RESIZE frames in order with DATA", async () => {
@@ -608,6 +624,59 @@ async function pipeSession(file = "cat", args: string[] = []) {
 	await c.waitFrames(1);
 	c.send(OPENED(77, 0xffffffff, 1, 1));
 	return { s: await p, c, f };
+}
+
+/** Count DATA promises at the writer boundary, including writes queued behind the sink. */
+function inputDebt(c: FakeConn, delayFailure?: Promise<void>) {
+	const first = Promise.withResolvers<void>();
+	const failed = Promise.withResolvers<void>();
+	const d = { frames: 0, bytes: 0, peakFrames: 0, peakBytes: 0, submitted: 0, settled: 0, rejected: 0, controls: 0,
+		first: first.promise, failed: failed.promise };
+	const getWriter = c.writable.getWriter.bind(c.writable);
+	c.writable.getWriter = () => {
+		const w = getWriter();
+		const write = w.write.bind(w);
+		w.write = (chunk) => {
+			const data = chunk instanceof Uint8Array && chunk[0] === 2;
+			const n = data ? chunk.byteLength : 0;
+			const index = data ? ++d.submitted : 0;
+			if (data) {
+				d.frames++;
+				d.bytes += n;
+				d.peakFrames = Math.max(d.peakFrames, d.frames);
+				d.peakBytes = Math.max(d.peakBytes, d.bytes);
+				first.resolve();
+			} else if (chunk instanceof Uint8Array && chunk[0] !== 1) d.controls++;
+			const settle = () => {
+				if (!data) return;
+				d.frames--;
+				d.bytes -= n;
+				d.settled++;
+			};
+			return write(chunk).then(settle, async (e) => {
+				if (data) {
+					failed.resolve();
+					// A delayed writer finalizer tests that failure waits for all admitted writes.
+					if (index === 2 && delayFailure) await delayFailure;
+					d.rejected++;
+				}
+				settle();
+				throw e;
+			});
+		};
+		return w;
+	};
+	return d;
+}
+
+async function observedPipe(delayFailure?: Promise<void>) {
+	let debt!: ReturnType<typeof inputDebt>;
+	const f = fakeVsock({ connection: (c) => { debt = inputDebt(c, delayFailure); } });
+	const opening = spawnSubprocess(f.vsock, "cat");
+	const c = await f.next();
+	await c.waitFrames(1);
+	c.send(OPENED(77, 0xffffffff, 1, 1));
+	return { s: await opening, c, debt };
 }
 
 test("spawn(file, args, { pty: false }): a critical PIPES option and no TERM; DATA is stdout, STDERR stderr; stdin.close() sends EOF", async () => {
@@ -918,4 +987,226 @@ test("attach(): OPEN with the size, a critical ATTACH and REPLAY; a live Pty wit
 	await assert.rejects(answer(ERROR("something else")), isPtyError("EREMOTE", /something else/));
 	await assert.rejects(attachOn(undefined, "x"), isPtyError("ENODEV", /attach\(\)/));
 	await assert.rejects(attachPty(fakeVsock().vsock, "a b"), RangeError);
+});
+
+
+test("large input frames are made one at a time under backpressure, with controls and writes in call order", async () => {
+	const { s, c } = await session();
+	let release!: () => void;
+	c.writeHold = new Promise<void>((r) => { release = r; });
+	const data = Uint8Array.from({ length: 256 * 1024 }, (_, i) => i % 251);
+	const writing = s.write(data);
+	s.resize(90, 30);
+	s.kill("INT");
+	const later = s.write("after");
+	await tick();
+	const admitted = { frames: c.submittedDataFrames, bytes: c.submittedDataBytes };
+	release();
+	await Promise.all([writing, later]);
+	const frames = c.frames.slice(1);
+	assert.deepEqual(cat(...frames.slice(0, 64).map((f) => f.payload)), data);
+	assert.deepEqual(frames.slice(64).map((f) => f.type), [3, 6, 2]);
+	assert.equal(dec.decode(frames.at(-1)!.payload), "after");
+	await s.close();
+	assert.deepEqual(admitted, { frames: 1, bytes: 4096 + 4 }, "only the blocked frame is copied and admitted");
+});
+
+test("closing a blocked large write rejects its input and queues no further data", async () => {
+	const { s, c } = await session();
+	let release!: () => void;
+	c.writeHold = new Promise<void>((r) => { release = r; });
+	const writing = s.write(new Uint8Array(256 * 1024));
+	const rejected = assert.rejects(writing, isPtyError("EPIPE"));
+	await tick();
+	const before = c.submittedDataFrames;
+	await s.close();
+	release();
+	await rejected;
+	await tick();
+	assert.equal(before, 1);
+	assert.equal(c.submittedDataFrames, before);
+	assert.deepEqual(await s.ended, { type: "closed" });
+	await assert.rejects(s.write("late"), isPtyError("EPIPE"));
+});
+
+
+test("Pty.write captures byte input before returning while the transport is blocked", async () => {
+	const { s, c } = await session();
+	let release!: () => void;
+	c.writeHold = new Promise<void>((r) => { release = r; });
+	const first = s.write("before");
+	const data = Uint8Array.from([1, 2, 3, 4]);
+	const writing = s.write(data);
+	data.fill(99); // the public Pty entry already captured the caller's bytes
+	release();
+	await Promise.all([first, writing]);
+	assert.deepEqual(c.frames.slice(1).map((f) => [...f.payload]), [[98, 101, 102, 111, 114, 101], [1, 2, 3, 4]]);
+	await s.close();
+});
+
+test("empty Pty writes settle without waiting for a blocked earlier write", { timeout: 2000 }, async (t) => {
+	const { s, c } = await session();
+	let release!: () => void;
+	c.writeHold = new Promise<void>((r) => { release = r; });
+	t.after(async () => { release(); await s.close(); });
+	let finished = false;
+	const writing = s.write("blocked").then(() => { finished = true; });
+	await s.write("");
+	await s.write(new Uint8Array(0));
+	assert.equal(finished, false, "the transport has not been released");
+	release();
+	await writing;
+	assert.equal(c.frames.length, 2, "no empty DATA frames");
+});
+
+
+for (const [name, input] of [
+	["Buffer", Buffer.from([1, 2, 3, 4])],
+	["sliced Buffer", Buffer.from([99, 1, 2, 3, 4, 99]).subarray(1, 5)],
+] as const) test(`Pty.write captures ${name} bytes before the caller reuses them`, async () => {
+	const { s, c } = await session();
+	let release!: () => void;
+	c.writeHold = new Promise<void>((r) => { release = r; });
+	const first = s.write("before");
+	const writing = s.write(input);
+	input.fill(88);
+	release();
+	await Promise.all([first, writing]);
+	assert.deepEqual(c.frames.slice(1).map((f) => [...f.payload]), [[98, 101, 102, 111, 114, 101], [1, 2, 3, 4]]);
+	await s.close();
+});
+
+for (const size of [5 * 4096 + 17, 64 * 1024 + 31, 256 * 1024 + 123])
+	test(`pipe input ${size} bytes has a bounded frame queue and exact partial frame before EOF`, { timeout: 5000 }, async (t) => {
+		const { s, c, debt } = await observedPipe();
+		const hold = Promise.withResolvers<void>();
+		c.writeHold = hold.promise;
+		const w = s.stdin.getWriter();
+		t.after(async () => { hold.resolve(); await s.close(); w.releaseLock(); });
+		const data = Uint8Array.from({ length: size }, (_, i) => i % 251);
+		const writing = w.write(data);
+		const closing = w.close();
+		await debt.first;
+		await tick();
+		const held = { frames: debt.frames, bytes: debt.bytes, received: c.frames.length - 1 };
+		hold.resolve();
+		await Promise.all([writing, closing]);
+		const frames = c.frames.slice(1);
+		assert.deepEqual(frames.slice(0, -1).map((f) => f.type), new Array(Math.ceil(size / 4096)).fill(2));
+		assert.deepEqual(cat(...frames.slice(0, -1).map((f) => f.payload)), data);
+		assert.equal(frames.at(-2)!.payload.length, size % 4096);
+		assert.deepEqual(frames.at(-1), { type: 7, flags: 0, payload: new Uint8Array(0) });
+		assert.equal(held.received, 0, "the sink was still held when its queued frames were counted");
+		assert.ok(held.frames === 1);
+		assert.ok(held.bytes <= 4100);
+		assert.ok(debt.peakFrames <= 1 && debt.peakBytes <= 4100);
+		assert.deepEqual([debt.frames, debt.bytes, debt.settled, debt.rejected], [0, 0, Math.ceil(size / 4096), 0]);
+		t.diagnostic(JSON.stringify({ inputBytes: size, held, peakFrames: debt.peakFrames, peakBytes: debt.peakBytes, settled: debt.settled }));
+	});
+
+test("pipe controls follow an admitted complete input, then later input and EOF", { timeout: 5000 }, async (t) => {
+	const { s, c, debt } = await observedPipe();
+	const hold = Promise.withResolvers<void>();
+	c.writeHold = hold.promise;
+	const w = s.stdin.getWriter();
+	t.after(async () => { hold.resolve(); await s.close(); w.releaseLock(); });
+	const data = Uint8Array.from({ length: 64 * 1024 + 17 }, (_, i) => i % 251);
+	const writing = w.write(data);
+	await debt.first; // the outer WritableStream has admitted this operation
+	s.kill("INT");
+	const later = w.write("after");
+	const closing = w.close();
+	hold.resolve();
+	await Promise.all([writing, later, closing]);
+	const n = Math.ceil(data.length / 4096), frames = c.frames.slice(1);
+	assert.deepEqual(cat(...frames.slice(0, n).map((f) => f.payload)), data);
+	assert.deepEqual(frames.slice(n).map((f) => [f.type, f.flags, dec.decode(f.payload)]), [[6, 1, "INT"], [2, 0, "after"], [7, 0, ""]]);
+	assert.deepEqual([debt.frames, debt.bytes, debt.settled], [0, 0, n + 1]);
+	t.diagnostic(JSON.stringify({ inputBytes: data.length, dataFrames: debt.settled, peakFrames: debt.peakFrames, peakBytes: debt.peakBytes }));
+});
+
+for (const how of ["close", "reset"] as const)
+	test(`pipe ${how} while input is blocked drains admitted promises and rejects late input`, { timeout: 5000 }, async (t) => {
+		const { s, c, debt } = await observedPipe();
+		const hold = Promise.withResolvers<void>();
+		c.writeHold = hold.promise;
+		const w = s.stdin.getWriter();
+		const writerClosed = w.closed.catch(() => {});
+		t.after(async () => { hold.resolve(); await s.close(); w.releaseLock(); });
+		await Promise.all([s.stdout.cancel(), s.stderr.cancel()]);
+		const writing = w.write(new Uint8Array(256 * 1024));
+		const rejected = assert.rejects(writing, isPtyError("EPIPE"));
+		await debt.first;
+		await tick();
+		const admitted = debt.submitted;
+		if (how === "close") await s.close();
+		else c.end("reset");
+		assert.deepEqual(await s.ended, { type: how === "close" ? "closed" : "lost" });
+		hold.resolve();
+		await Promise.all([rejected, writerClosed]);
+		await tick();
+		assert.equal(debt.submitted, admitted, "no new DATA is admitted after the session ends");
+		assert.deepEqual([debt.frames, debt.bytes, debt.settled, debt.rejected], [0, 0, admitted, admitted]);
+		assert.ok(admitted === 1);
+		await assert.rejects(w.write("late"), isPtyError("EPIPE"));
+		assert.equal(c.frames.length, 1, "the held input did not reach the fake guest");
+		t.diagnostic(JSON.stringify({ ended: how, admitted, settled: debt.settled, rejected: debt.rejected, pending: debt.frames }));
+	});
+
+test("early pipe exit preserves output and status while its blocked input drains with EPIPE", { timeout: 5000 }, async (t) => {
+	const { s, c, debt } = await observedPipe();
+	const hold = Promise.withResolvers<void>();
+	c.writeHold = hold.promise;
+	const w = s.stdin.getWriter();
+	const writerClosed = w.closed.catch(() => {});
+	t.after(async () => { hold.resolve(); await s.close(); w.releaseLock(); });
+	const out = text(s.stdout), err = text(s.stderr);
+	const rejected = assert.rejects(w.write(new Uint8Array(256 * 1024)), isPtyError("EPIPE"));
+	await debt.first;
+	await tick();
+	const admitted = debt.submitted;
+	c.send(DATA("kept output"), STDERR("kept warning"), EXIT(0, 7));
+	assert.deepEqual(await s.ended, { type: "exit", code: 7 });
+	assert.equal(await out, "kept output");
+	assert.equal(await err, "kept warning");
+	hold.resolve();
+	await Promise.all([rejected, writerClosed]);
+	assert.deepEqual([debt.submitted, debt.settled, debt.rejected, debt.frames, debt.bytes], [admitted, admitted, admitted, 0, 0]);
+	assert.ok(admitted === 1);
+	await assert.rejects(w.write("late"), isPtyError("EPIPE"));
+	t.diagnostic(JSON.stringify({ exitCode: s.exitCode, admitted, rejected: debt.rejected, pending: debt.frames }));
+});
+
+test("failed pipe input waits for every admitted writer finalizer before advancing controls", { timeout: 5000 }, async (t) => {
+	const finalizer = Promise.withResolvers<void>();
+	const { s, c, debt } = await observedPipe(finalizer.promise);
+	const hold = Promise.withResolvers<void>();
+	c.writeHold = hold.promise;
+	const w = s.stdin.getWriter();
+	const writerClosed = w.closed.catch(() => {});
+	t.after(async () => { finalizer.resolve(); hold.resolve(); await s.close(); w.releaseLock(); });
+	let inputSettled = false;
+	const writing = w.write(new Uint8Array(256 * 1024));
+	const rejected = assert.rejects(writing, isPtyError("EPIPE"));
+	void writing.then(() => { inputSettled = true; }, () => { inputSettled = true; });
+	await debt.first;
+	await tick();
+	const admitted = debt.submitted;
+	s.kill("INT");
+	hold.reject(new VsockError("EIO", "deliberate sink failure"));
+	await debt.failed;
+	await tick();
+	if (admitted >= 2) {
+		assert.equal(inputSettled, false, "the second admitted frame's finalizer is still held");
+		assert.equal(debt.controls, 0, "a queued control cannot overtake that finalizer");
+		assert.equal(debt.frames, 1);
+	}
+	finalizer.resolve();
+	await Promise.all([rejected, writerClosed]);
+	await tick();
+	assert.equal(debt.submitted, admitted, "a failed batch admits no following DATA batch");
+	assert.deepEqual([debt.frames, debt.bytes, debt.settled, debt.rejected, debt.controls], [0, 0, admitted, admitted, 1]);
+	assert.ok(admitted === 1);
+	await assert.rejects(w.write("late"), isPtyError("EPIPE"));
+	t.diagnostic(JSON.stringify({ admitted, delayedFinalizers: admitted >= 2 ? 1 : 0, settled: debt.settled, rejected: debt.rejected, pending: debt.frames }));
 });
