@@ -13,7 +13,7 @@
 # Each run prints "RES name run ms rc=N" (run 1 is the first run of that
 # binary's command in the boot), then "ALL-DONE".
 runs=${RUNS:-3}
-[ -n "$ASLR" ] && sudo sh -c "echo $ASLR > /proc/sys/kernel/randomize_va_space"
+if [ -n "$ASLR" ]; then sudo sh -c "echo $ASLR > /proc/sys/kernel/randomize_va_space" || exit 1; fi
 echo "ASLR $(cat /proc/sys/kernel/randomize_va_space)"
 d=/tmp/app-bench
 mkdir -p $d && cp /t/guest/app/cpu.js /t/guest/app/gen-ts.js $d/ && cd $d || exit 1
@@ -30,11 +30,11 @@ t npm-version npm --version
 t bun-cpu bun cpu.js ${BUN_CPU:-150}
 t node-cpu node cpu.js ${NODE_CPU:-40}
 t node-e0 node -e 0
-t claude-version sh -c 'for i in 1 2 3 4 5; do claude --version; done'
-node gen-ts.js $d/big.ts
+t claude-version sh -ec 'for i in 1 2 3 4 5; do claude --version; done'
+node gen-ts.js $d/big.ts || exit 1
 t bun-build bun build big.ts --outfile out.js
 # One pass over the three binaries again: what the others pushed out of the
 # code cache shows here.
 runs=1
-t mixed sh -c 'claude --help; npm --version; bun cpu.js 50; claude --help; npm --version'
+t mixed sh -ec 'claude --help; npm --version; bun cpu.js 50; claude --help; npm --version'
 echo ALL-DONE

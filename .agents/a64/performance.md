@@ -48,7 +48,10 @@ and rejected designs are in kwemu.md.
   numbers above. `,ASLR=0` (or another variable of the guest script) makes
   a variant of the same bundle. With `--stats` (a stats bundle) the guest
   powers off at the end and each boot's output, with the counters of the
-  whole boot, goes to `app-bench-NAME-ROUND.log`. Look at the host's load
+  whole boot, goes to `app-bench-NAME-ROUND.log` (the latest combined stdout
+  and stderr). Each invocation also keeps stdout, stderr and exit/validation
+  receipts in its own automatically allocated `app-bench-run-*` directory;
+  a failed or incomplete boot invalidates the whole comparison. Look at the host's load
   first (`uptime`): with about six other busy cores the same bundle
   differed from itself by 14-68% per row (2026-11-21), while its counters
   stayed within 3%; on a quiet host rows spread 3-5% (`node cpu.js` first
