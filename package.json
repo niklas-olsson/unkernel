@@ -61,7 +61,7 @@
     "test:kpatch": "node --test test/kpatch.test.ts",
     "test:profile": "node --test test/profile.test.ts",
     "test:wasi": "node test/wasi-node.ts",
-    "test:api": "node --test test/api.test.ts",
+    "test:api": "node --test test/api.test.ts test/cli-output.test.mjs",
     "test:distro": "node --test test/distro.test.ts test/distro-fetch.test.mjs",
     "test:gl-gpu": "node --test test/gl-gpu.test.ts",
     "test:vk": "node --test test/vk.test.ts",

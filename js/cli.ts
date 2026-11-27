@@ -514,6 +514,12 @@ if (forwards.length && flag("no-vsock")) {
 }
 
 const interactive = process.stdin.isTTY && !scripted;
+// Cancel pending scripted actions when exit starts, including while pipes drain.
+const inputTimers = new Set<ReturnType<typeof setTimeout>>();
+function inputLater(fn: () => void, ms: number): void {
+	const timer = setTimeout(() => { inputTimers.delete(timer); fn(); }, ms);
+	inputTimers.add(timer);
+}
 let vm: KernelHandle;
 let vmReady!: (vm: KernelHandle) => void;
 const booted = new Promise<KernelHandle>((r) => (vmReady = r));
@@ -624,13 +630,13 @@ if (interactive) {
 	const parts = scripted.replace(/\\n/g, "\n").replace(/\^C/g, "\x03").split(/\{([\d.]+|sync|(?:fb|save|suspend|key|rel|btn|wheel|abs|abtn|awheel)=[^}]+)\}/);
 	let at = Number(opt("input-delay", "0")) * 1000;
 	parts.forEach((p, i) => {
-		if (i % 2 && p === "sync") setTimeout(requestSync, at);
-		else if (i % 2 && p.startsWith("fb=")) setTimeout(() => void dumpFrame(p.slice(3)), at);
-		else if (i % 2 && p.startsWith("save=")) setTimeout(() => void saveSnapshot(p.slice(5), false), at);
-		else if (i % 2 && p.startsWith("suspend=")) setTimeout(() => void saveSnapshot(p.slice(8), true), at);
-		else if (i % 2 && /^(key|rel|btn|wheel|abs|abtn|awheel)=/.test(p)) setTimeout(() => injectInput(p), at);
+		if (i % 2 && p === "sync") inputLater(requestSync, at);
+		else if (i % 2 && p.startsWith("fb=")) inputLater(() => void dumpFrame(p.slice(3)), at);
+		else if (i % 2 && p.startsWith("save=")) inputLater(() => void saveSnapshot(p.slice(5), false), at);
+		else if (i % 2 && p.startsWith("suspend=")) inputLater(() => void saveSnapshot(p.slice(8), true), at);
+		else if (i % 2 && /^(key|rel|btn|wheel|abs|abtn|awheel)=/.test(p)) inputLater(() => injectInput(p), at);
 		else if (i % 2) at += Number(p) * 1000;
-		else if (p) setTimeout(() => vm.write(p), at);
+		else if (p) inputLater(() => vm.write(p), at);
 	});
 } else if (!process.stdin.isTTY) {
 	process.stdin.on("data", (d: Buffer) => vm.write(new Uint8Array(d)));
@@ -732,9 +738,11 @@ function printKwemuStats(k: KwemuStats): void {
 // --profile: the report (a round trip in worker mode), its JSON file and table, then finish().
 let finishing = false;
 function finish(res: ExitResult): void {
-	if (!profileFile) return finishNow(res);
 	if (finishing) return;
 	finishing = true;
+	for (const timer of inputTimers) clearTimeout(timer);
+	inputTimers.clear();
+	if (!profileFile) return finishNow(res);
 	void Promise.race([vm.profile(), new Promise<undefined>((r) => setTimeout(r, 5000))]).then(async (report) => {
 		if (report && profileRoot) {
 			const top = path.resolve(profileRoot);
@@ -755,7 +763,7 @@ function finish(res: ExitResult): void {
 	});
 }
 
-function finishNow(res: ExitResult): never {
+function finishNow(res: ExitResult): void {
 	if (interactive) process.stdin.setRawMode(false);
 	sound.close(flag("stats") ? vm.stats().sound : undefined);
 	if (flag("stats")) {
@@ -787,7 +795,24 @@ function finishNow(res: ExitResult): never {
 		}
 	}
 	process.stderr.write(`[host] kernel exited: ${res.reason} (code ${res.code})\n`);
-	process.exit(res.code);
+	// process.exit() discards pending writes to a pipe. Stop further guest
+	// output, then wait for both streams' already accepted bytes to drain.
+	let outputError: unknown;
+	const failed = (e: unknown) => { outputError ??= e; };
+	// A pipe may close while the accepted writes drain. Consume that error,
+	// but do not report a successful command whose output was lost.
+	process.stdout.on("error", failed);
+	process.stderr.on("error", failed);
+	void vm.stop(res).catch(failed).then(async () => {
+		const flush = (stream: NodeJS.WriteStream) => new Promise<void>((resolve) => {
+			if (stream.destroyed) return resolve();
+			const done = () => { stream.off("close", done); resolve(); };
+			stream.once("close", done);
+			stream.write("", (err) => { if (err) failed(err); done(); });
+		});
+		await Promise.all([flush(process.stdout), flush(process.stderr)]);
+		process.exit(outputError && res.code === 0 ? 1 : res.code);
+	});
 }
 
 if (timeout > 0) {
