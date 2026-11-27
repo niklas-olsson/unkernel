@@ -14,7 +14,7 @@
 // `new URL(..., import.meta.url)` stays in the entry module.
 
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,15 +94,28 @@ function packageVersion(root: string): string {
 	return v;
 }
 
-const sha256File = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const mib = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
 
 /** A cached file that matches the entry (size, then SHA-256). */
 function verified(file: string, e: DistroIndexEntry): boolean {
+	let fd: number | undefined;
 	try {
-		return statSync(file).size === e.size && sha256File(file) === e.sha256;
-	} catch {
-		return false;
+		fd = openSync(file, "r");
+		if (fstatSync(fd).size !== e.size) return false;
+		// Keep verification synchronous, with one private buffer per caller.
+		const buffer = Buffer.allocUnsafe(256 * 1024), hash = createHash("sha256");
+		let size = 0, n: number;
+		while ((n = readSync(fd, buffer, 0, buffer.length, null)) !== 0) {
+			hash.update(buffer.subarray(0, n));
+			size += n; // a short positive read is not EOF
+		}
+		return size === e.size && hash.digest("hex") === e.sha256;
+	} catch (cause) {
+		if (fd === undefined && (cause as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+		// A read error does not establish corruption. Leave the cache intact.
+		throw new DistroFetchError(`cannot verify ${file}`, { cause });
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
 }
 
@@ -170,7 +183,10 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 
 	if (existsSync(file)) {
 		progress({ stage: "verify", name, file: entry.file, url, path: file });
-		if (verified(file, entry)) {
+		opts.signal?.throwIfAborted();
+		const matches = verified(file, entry);
+		opts.signal?.throwIfAborted();
+		if (matches) {
 			progress({ stage: "done", name, file: entry.file, url, path: file, cached: true });
 			return file;
 		}
