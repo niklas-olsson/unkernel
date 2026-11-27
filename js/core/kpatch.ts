@@ -45,6 +45,10 @@ export class Reader {
 		this.p += n;
 		return r;
 	}
+	skip(n: number): void {
+		if (this.p + n > this.u8.length) throw new Error("kernel patch: truncated");
+		this.p += n;
+	}
 }
 
 function header(r: Reader): KernelPatchInfo {
@@ -81,22 +85,36 @@ export async function applyKernelPatch(base: Uint8Array, patch: Uint8Array, { ve
 	}
 	let addTotal = 0;
 	for (let i = 0; i < n; i++) addTotal += ctrl[i * 3]!;
-	const diff = new Uint8Array(addTotal);
+	// Validate the encoded stream and locate extra bytes without expanding it.
+	const diffStart = r.p;
 	for (let i = 0; i < addTotal;) {
 		i += r.uleb(); // zeros
 		const lit = r.uleb();
 		if (i + lit > addTotal) throw new Error("kernel patch: corrupt difference bytes");
-		diff.set(r.take(lit), i);
+		r.skip(lit);
 		i += lit;
 	}
 	const extra = r.u8.subarray(r.p);
 	const out = new Uint8Array(h.targetLength);
-	let o = 0, op = 0, dp = 0, ep = 0;
+	const diff = new Reader(patch);
+	diff.p = diffStart;
+	let zeros = 0, literals = 0;
+	let o = 0, op = 0, ep = 0;
 	for (let i = 0; i < n; i++) {
 		const add = ctrl[i * 3]!, copy = ctrl[i * 3 + 1]!, seek = ctrl[i * 3 + 2]!;
 		if (o + add + copy > out.length || op < 0 || op + add > src.length) throw new Error("kernel patch: corrupt control");
-		for (let k = 0; k < add; k++) out[o + k] = src[op + k]! + diff[dp + k]!;
-		o += add; op += add; dp += add;
+		// Most difference bytes are encoded zeros: copy the base in bulk,
+		// then add only literals, carrying each run across control boundaries.
+		out.set(src.subarray(op, op + add), o);
+		for (let k = 0; k < add;) {
+			if (!zeros && !literals) { zeros = diff.uleb(); literals = diff.uleb(); }
+			const skip = Math.min(zeros, add - k);
+			zeros -= skip; k += skip;
+			const count = Math.min(literals, add - k);
+			for (let j = 0; j < count; j++) out[o + k + j]! += diff.u8[diff.p + j]!;
+			diff.p += count; literals -= count; k += count;
+		}
+		o += add; op += add;
 		out.set(extra.subarray(ep, ep + copy), o);
 		o += copy; ep += copy;
 		op += seek;
