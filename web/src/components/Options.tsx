@@ -28,7 +28,7 @@
 // values nextSettings() reads.
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AUTO_SUSPEND_CHOICES, autoSuspendLabel } from "../autosuspend.ts";
-import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, VK_DISTROS } from "../config.ts";
+import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeRange, parseDataSize, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, VK_DISTROS } from "../config.ts";
 import { capitalize, fmtSize } from "../format.ts";
 import { KW } from "../kw.ts";
 import { useStore, type Options as Opts } from "../store.ts";
@@ -42,6 +42,11 @@ function onField(e: Event | ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
 	if (t instanceof HTMLInputElement && t.type === "checkbox") v = (t.checked ? t.dataset.on : t.dataset.off) ?? "";
 	else if (t instanceof HTMLInputElement && t.type === "range") v = t.dataset.values?.split(",")[openStop(t, +t.value)] ?? "";
 	else if (t instanceof HTMLInputElement && t.type === "radio" && !t.checked) return;
+	else if (t instanceof HTMLInputElement && t.name === "datasize" && t.type === "number") {
+		const n = parseDataSize(v, +t.min, +t.max);
+		if (t.disabled || n === undefined) return;
+		v = String(n);
+	}
 	pick(t.name, v);
 }
 
@@ -259,7 +264,25 @@ export function DistroOptions() {
 	);
 }
 
-/** Storage: the data disk (/data, saved in this browser). */
+/** Keep incomplete edits local; only a valid size reaches the saved options. */
+function DataSizeInput({ value, min, max, disabled }: { value: string; min: number; max: number; disabled: boolean }) {
+	const [draft, setDraft] = useState(value);
+	useEffect(() => { setDraft(value); }, [value, disabled]);
+	const valid = parseDataSize(draft, min, max) !== undefined;
+	return (
+		<Field label="Custom size (GiB)">
+			<input id="opt-datasize-custom" name="datasize" type="number" inputMode="numeric" min={min} max={max} step={1}
+				value={draft} disabled={disabled} aria-invalid={!disabled && !valid} aria-describedby="opt-datasize-custom-note opt-datasize-note"
+				onChange={(e) => { setDraft(e.currentTarget.value); onField(e); }} onBlur={() => setDraft(value)}
+				onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (!disabled && valid) KW.ui!.reboot(); } }}
+				className="field h-8 w-32 px-2.5 text-[12.5px] disabled:cursor-not-allowed disabled:opacity-50" />
+			<small id="opt-datasize-custom-note" className={`text-[11.5px] ${!disabled && !valid ? "text-err" : "text-faint"}`}>
+				{min > max ? (min > 1024 ? "This saved disk is larger than the custom-size limit." : "No whole-GiB size fits the current quota; the saved disk is kept.") : `Whole GiB from ${min} to ${max}. Invalid edits leave the selected size unchanged.`}
+			</small>
+		</Field>
+	);
+}
+
 /**
  * Storage: the data disk, and its size (?datasize=, GiB). A size above the
  * saved disk's grows it at the next boot (openDataDisk()'s size, the guest's
@@ -271,25 +294,27 @@ export function DistroOptions() {
 export function StorageOptions() {
 	const o = useStore((s) => s.options);
 	const disk = useStore((s) => s.disk);
-	const have = disk?.saved ? Math.floor(disk.size / 1073741824) : 0;
+	const have = disk?.saved ? disk.size / 1073741824 : 0;
 	const [quota, setQuota] = useState<number>();
 	useEffect(() => { navigator.storage?.estimate?.().then((e) => setQuota(e.quota), () => {}); }, []);
-	const cap = dataSizeCap(quota, have);
+	const { min, max } = dataSizeRange(quota, have);
+	const disabled = o.data === "off" || min > max;
 	const sizes = [...new Set([...DATA_SIZES, have, Number(o.datasize)])].filter((n) => n >= DATA_SIZES[0]!).sort((a, b) => a - b);
-	const open = (n: number) => n >= have && n <= cap;
+	const open = (n: number) => Number.isInteger(n) && n >= min && n <= max;
 	const want = Math.max(Number(o.datasize), have);
 	const value = String(sizes.filter((n) => open(n) && n <= want).at(-1) ?? have);
-	const capped = sizes.some((n) => n > cap);
+	const capped = sizes.some((n) => n > max);
 	const stops = sizes.map((n) => ({ value: String(n), tick: String(n), label: `${n} GiB`, off: !open(n) }));
 	return (
 		<OptionsForm>
 			<Checks>
 				<Check id="opt-data" name="data" on="on" off="off" value={o.data} label="Data disk" note="/data, saved in this browser" />
 			</Checks>
-			<div className="mt-4 max-w-sm">
-				<Slider id="opt-datasize" name="datasize" label="Disk size" value={value} stops={stops} disabled={o.data === "off"}
+			<div className="mt-4 flex max-w-sm flex-col gap-4">
+				<Slider id="opt-datasize" name="datasize" label="Disk size" value={value} stops={stops} disabled={disabled}
 					note={`Grows when you reboot, never shrinks; space is used as /data fills${capped && quota !== undefined ? `; up to ${fmtSize(quota)} in this browser` : ""}`}
 					noteId="opt-datasize-note" />
+				<DataSizeInput value={String(want)} min={min} max={max} disabled={disabled} />
 			</div>
 		</OptionsForm>
 	);

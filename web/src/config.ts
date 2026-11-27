@@ -213,7 +213,7 @@ export const FORK_REPO = __KW_BUILD__.repo.toLowerCase() === REPO.toLowerCase() 
 export const PAGE_COMMIT = __KW_BUILD__.commit.slice(0, 7) + (__KW_BUILD__.dirty ? "-dirty" : "");
 export const PAGE_COMMIT_URL = __KW_BUILD__.repo && __KW_BUILD__.commit ? `${__KW_BUILD__.repo}/commit/${__KW_BUILD__.commit}` : "";
 
-/** The data disk sizes Settings offers, in GiB; the first is the default (the template's size). */
+/** Quick data disk sizes in Settings, in GiB; the first is the default (the template's size). */
 export const DATA_SIZES: readonly number[] = [4, 8, 16, 32, 64];
 export const DATA_SIZE_DEFAULT = DATA_SIZES[0]!;
 
@@ -227,16 +227,21 @@ export function dataSizeCap(quota: number | undefined, have = 0): number {
 	return quota === undefined ? Infinity : Math.max(DATA_SIZE_DEFAULT, have, Math.floor(quota / 1073741824));
 }
 
-/** ?datasize=: whole GiB from 4 to 1024, else the default. */
 /**
  * A kernel's URL as the page keeps it (cfg, suspended sessions): its path on
  * the page's origin, the whole URL on another (the release mirror).
  */
 const pageRef = (u: URL) => (u.origin === location.origin ? u.pathname : u.href);
 
-function dataSizeParam(v: string | null): number {
+/** Selectable whole GiB; keep an imported fractional size distinct from its next growth step. */
+export function dataSizeRange(quota: number | undefined, have = 0): { min: number; max: number } {
+	return { min: Math.max(DATA_SIZE_DEFAULT, Math.ceil(have)), max: Math.min(1024, Math.floor(dataSizeCap(quota, have))) };
+}
+
+/** A whole-GiB data size, within the URL's limits and the editor's saved-size/quota bounds. */
+export function parseDataSize(v: string | null, min = DATA_SIZE_DEFAULT, max = 1024): number | undefined {
 	const n = v !== null && /^\d+$/.test(v) ? Number(v) : NaN;
-	return n >= DATA_SIZE_DEFAULT && n <= 1024 ? n : DATA_SIZE_DEFAULT;
+	return n >= Math.max(DATA_SIZE_DEFAULT, min) && n <= Math.min(1024, max) ? n : undefined;
 }
 
 /** The command line without ?append=. */
@@ -596,7 +601,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		display: params.get("display") !== "0",
 		sound: params.get("sound") !== "0",
 		data: params.get("data") !== "0",
-		dataSizeGiB: dataSizeParam(params.get("datasize")),
+		dataSizeGiB: parseDataSize(params.get("datasize")) ?? DATA_SIZE_DEFAULT,
 		root,
 		worker: workerParam || cpus > 1,
 		workerParam,
