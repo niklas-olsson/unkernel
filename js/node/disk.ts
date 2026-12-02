@@ -10,6 +10,26 @@ import { readKwsparse } from "../core/kwsparse.ts";
 /** Size rounded down to whole sectors (not `& ~511`: that is 32-bit and breaks at 2 GiB and above). */
 const sectors = (n: number) => Math.floor(n / 512) * 512;
 
+/** Fill a view from the file, returning the byte count if EOF comes first. */
+export function readAt(fd: number, view: Uint8Array, off: number): number {
+	let done = 0;
+	while (done < view.length) {
+		const n = fs.readSync(fd, view, done, view.length - done, off + done);
+		if (!n) break;
+		done += n;
+	}
+	return done;
+}
+
+function writeAt(fd: number, view: Uint8Array, off: number): void {
+	let done = 0;
+	while (done < view.length) {
+		const n = fs.writeSync(fd, view, done, view.length - done, off + done);
+		if (!n) throw new Error(`disk write made no progress at ${off + done}`);
+		done += n;
+	}
+}
+
 /** Size and modification time (ns) of an open file: changes when anything writes it. */
 function fileStamp(fd: number): string {
 	const st = fs.fstatSync(fd, { bigint: true });
@@ -100,12 +120,8 @@ export class FileDisk implements BlockDevice {
 
 	read(off: number, views: Uint8Array[]): void {
 		for (const v of views) {
-			let done = 0;
-			while (done < v.length) {
-				const n = fs.readSync(this.fd, v, done, v.length - done, off + done);
-				if (n <= 0) { v.fill(0, done); break; }
-				done += n;
-			}
+			const done = readAt(this.fd, v, off);
+			if (done < v.length) v.fill(0, done);
 			off += v.length;
 		}
 	}
@@ -118,9 +134,7 @@ export class FileDisk implements BlockDevice {
 			if (this.uid !== undefined) this.#writeSidecar();
 		}
 		for (const v of views) {
-			let done = 0;
-			while (done < v.length)
-				done += fs.writeSync(this.fd, v, done, v.length - done, off + done);
+			writeAt(this.fd, v, off);
 			off += v.length;
 		}
 	}
@@ -151,11 +165,7 @@ export class FileBase implements DiskBase {
 
 	read(off: number, len: number): Uint8Array {
 		const buf = new Uint8Array(len);
-		for (let done = 0; done < len;) {
-			const n = fs.readSync(this.fd, buf, done, len - done, off + done);
-			if (!n) break; // EOF: the rest of the zero-initialized buffer stays zero.
-			done += n;
-		}
+		readAt(this.fd, buf, off);
 		return buf;
 	}
 
@@ -209,14 +219,7 @@ export async function createImageFromKwsparse(path: string, bytes: Uint8Array | 
 	const fd = fs.openSync(tmp, "wx");
 	try {
 		fs.ftruncateSync(fd, img.size);
-		img.indices.forEach((b, i) => {
-			const block = img.block(i);
-			for (let done = 0; done < block.length;) {
-				const n = fs.writeSync(fd, block, done, block.length - done, b * img.blockSize + done);
-				if (!n) throw new Error("creating data image: write made no progress");
-				done += n;
-			}
-		});
+		img.indices.forEach((b, i) => writeAt(fd, img.block(i), b * img.blockSize));
 		fs.fsyncSync(fd);
 		fs.closeSync(fd);
 	} catch (e) {

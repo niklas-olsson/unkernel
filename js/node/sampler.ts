@@ -5,8 +5,7 @@ import { Worker } from "node:worker_threads";
 import type { SamplerSpawner } from "../core/profile.ts";
 
 export const spawnNodeSampler: SamplerSpawner = (init, onError) => {
-	const entry: URL | string = new URL("./sampler-entry.ts", import.meta.url);
-	const w = typeof entry === "string" ? new Worker(entry, { eval: true, workerData: init }) : new Worker(entry, { workerData: init });
+	const w = new Worker(new URL("./sampler-entry.ts", import.meta.url), { workerData: init });
 	// The sampler never keeps the process alive.
 	w.unref();
 	w.on("error", onError);
