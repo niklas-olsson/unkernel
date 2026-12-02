@@ -1,10 +1,8 @@
-From 7264f3726ed12362517989d02e4722b5faf00038 Mon Sep 17 00:00:00 2001
-From: unkernel <unkernel@localhost>
+From 9c6a0b7b3dbd4170cd2d55ee102be0e7d4801b18 Mon Sep 17 00:00:00 2001
+From: Niklas Olsson <niklas.olsson@hotmail.co.uk>
 Date: Mon, 23 Nov 2026 22:31:01 +0100
 Subject: [PATCH] vrend: lower system value uniforms on WebGL hosts short on
  UBOs
-SPDX-License-Identifier: GPL-2.0-or-later
-Copyright: 2026 the unkernel contributors
 
 WebGL2 may provide exactly 12 uniform blocks per shader stage, as ANGLE
 does on D3D11. Reserving one for VirglBlock leaves Mesa's virgl driver
@@ -17,24 +15,26 @@ Reserve their component budget, keep cookie-based updates per program,
 and upload only the active lengths of the two uniform arrays. This lets
 Mesa use the 12 actual UBOs in each stage.
 ---
- src/vrend/vrend_renderer.c | 107 ++++++++++++++++++++++++++++++++++---
- src/vrend/vrend_shader.c   |  22 ++++++--
+ src/vrend/vrend_renderer.c | 109 ++++++++++++++++++++++++++++++++++---
+ src/vrend/vrend_shader.c   |  22 +++++++-
  src/vrend/vrend_shader.h   |   1 +
- 3 files changed, 119 insertions(+), 11 deletions(-)
+ 3 files changed, 121 insertions(+), 11 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 4c0cfe4..bf52378 100644
+index 4c0cfe4..179a1be 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -429,6 +429,7 @@ struct global_renderer_state {
+@@ -429,6 +429,9 @@ struct global_renderer_state {
      * attached to the draw framebuffer or of another base type than its
      * sampler */
     bool strict_texture_units : 1;
++   /* the system values (VirglBlock) are plain uniforms, so that a host
++    * with exactly 12 uniform blocks per stage gives the guest all 12 */
 +   bool plain_sysval_uniforms : 1;
  
     /* host GL errors that were not fatal (no CHECK_GL_ERRORS) */
     uint32_t host_gl_errors;
-@@ -443,6 +444,12 @@ struct sysval_uniform_block {
+@@ -443,6 +446,12 @@ struct sysval_uniform_block {
     GLint drawid_base;
  };
  
@@ -47,7 +47,7 @@ index 4c0cfe4..bf52378 100644
  static struct global_renderer_state vrend_state;
  
  static inline bool has_feature(enum features_id feature_id)
-@@ -507,6 +514,11 @@ struct vrend_linked_shader_program {
+@@ -507,6 +516,11 @@ struct vrend_linked_shader_program {
     GLuint virgl_block_bind;
     uint32_t sysvalue_data_cookie;
     GLuint ubo_sysval_buffer_id;
@@ -59,7 +59,7 @@ index 4c0cfe4..bf52378 100644
  
     uint32_t images_used_mask[PIPE_SHADER_TYPES];
     GLint *img_locs[PIPE_SHADER_TYPES];
-@@ -1834,6 +1846,16 @@ static void bind_virgl_block_loc(struct vrend_linked_shader_program *sprog,
+@@ -1834,6 +1848,16 @@ static void bind_virgl_block_loc(struct vrend_linked_shader_program *sprog,
     }
  }
  
@@ -76,7 +76,7 @@ index 4c0cfe4..bf52378 100644
  static void rebind_ubo_and_sampler_locs(struct vrend_linked_shader_program *sprog,
                                          enum pipe_shader_type last_shader)
  {
-@@ -1855,6 +1877,23 @@ static void rebind_ubo_and_sampler_locs(struct vrend_linked_shader_program *spro
+@@ -1855,6 +1879,23 @@ static void rebind_ubo_and_sampler_locs(struct vrend_linked_shader_program *spro
  
     /* Now `next_ubo_id` is the last ubo id, which is used for the VirglBlock. */
     sprog->virgl_block_bind = GL_INVALID_INDEX;
@@ -100,7 +100,7 @@ index 4c0cfe4..bf52378 100644
     for (enum pipe_shader_type shader_type = PIPE_SHADER_VERTEX;
          shader_type <= last_shader;
          shader_type++) {
-@@ -5794,9 +5833,37 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
+@@ -5794,9 +5835,37 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
  }
  
  static void
@@ -140,7 +140,7 @@ index 4c0cfe4..bf52378 100644
        return;
  
     if (sub_ctx->sysvalue_data_cookie != sub_ctx->prog->sysvalue_data_cookie) {
-@@ -6233,7 +6300,7 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+@@ -6233,7 +6302,7 @@ int vrend_draw_vbo(struct vrend_context *ctx,
     }
  
     vrend_draw_bind_objects(sub_ctx, program_select_result == PROGRAMM_NEW);
@@ -149,7 +149,7 @@ index 4c0cfe4..bf52378 100644
  
     if (has_feature(feat_gles31_vertex_attrib_binding)) {
        if (sub_ctx->ve) {
-@@ -7966,6 +8033,28 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+@@ -7966,6 +8035,28 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
     init_features(gles ? 0 : gl_ver,
                   gles ? gl_ver : 0);
  
@@ -178,7 +178,7 @@ index 4c0cfe4..bf52378 100644
     if (!vrend_winsys_has_gl_colorspace())
        clear_feature(feat_srgb_write_control) ;
  
-@@ -8367,6 +8456,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
+@@ -8367,6 +8458,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
  
     grctx->shader_cfg.max_shader_patch_varyings = vrend_state.max_shader_patch_varyings;
     grctx->shader_cfg.use_gles = vrend_state.use_gles;
@@ -186,7 +186,7 @@ index 4c0cfe4..bf52378 100644
     grctx->shader_cfg.use_core_profile = vrend_state.use_core_profile;
     grctx->shader_cfg.use_explicit_locations = vrend_state.use_explicit_locations;
     grctx->shader_cfg.max_draw_buffers = vrend_state.max_draw_buffers;
-@@ -13019,9 +13109,9 @@ static void vrend_renderer_fill_caps_v1(int gl_ver, int gles_ver, union virgl_ca
+@@ -13019,9 +13111,9 @@ static void vrend_renderer_fill_caps_v1(int gl_ver, int gles_ver, union virgl_ca
  
     if (has_feature(feat_ubo)) {
        glGetIntegerv(GL_MAX_VERTEX_UNIFORM_BLOCKS, &max);
@@ -199,7 +199,7 @@ index 4c0cfe4..bf52378 100644
     }
  
     if (has_feature(feat_depth_clamp))
-@@ -13618,11 +13708,12 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
+@@ -13618,11 +13710,12 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
     }
  
     /* Propagate the max of Uniform Components */
@@ -278,5 +278,5 @@ index fb2a8b0..abb9aec 100644
  
  struct vrend_context;
 -- 
-2.43.0
+2.56.1
 

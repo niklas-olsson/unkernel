@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Niklas Olsson
+// Copyright (C) 2026 the unkernel contributors
 import type { KernelHandle } from "../../js/core/instance.ts";
 
 export interface DesktopEntry {

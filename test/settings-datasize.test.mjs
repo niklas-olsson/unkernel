@@ -7,6 +7,8 @@ import test from "node:test";
 
 // config.ts's build-provided image URLs and unrelated browser capability defaults.
 const fixture = (source) => "data:text/javascript," + encodeURIComponent(source);
+globalThis.__KW_WISP__ = [];
+globalThis.location = new URL("https://fixture.invalid/");
 globalThis.__KW_BUILD__ = { repo: "https://fixture.invalid/unkernel", commit: "host-control", dirty: false };
 const hooks = registerHooks({
 	resolve(specifier, context, next) {
@@ -15,7 +17,8 @@ const hooks = registerHooks({
 			export const DEFAULT_MEMORY_FALLBACK_MIB = [128];
 			export const autoMemoryMiB = () => ({ mib: 256, why: "test" });
 			export const kernelUrl = new URL("https://fixture.invalid/unkernel.wasm");
-			export const kernelSmpUrl = null, glUrl = null, vkShaderUrl = null;
+			export const kernelSmpUrl = new URL("https://mirror.invalid/release/unkernel-smp.wasm.gz"), glUrl = null, vkShaderUrl = null;
+			export const opfsBlocker = () => "host-only test";
 			export const webCpuBlocker = () => "host-only test";
 		`) };
 		return next(specifier, context);
@@ -39,22 +42,24 @@ test("custom disk sizes share the URL's whole-GiB parser without defaulting an i
 
 test("custom choices obey known quota, saved size and the supported upper limit", () => {
 	const GiB = 1073741824;
-	assert.equal(dataSizeCap(undefined), Infinity);
-	assert.equal(dataSizeCap(2 * GiB), DATA_SIZE_DEFAULT);
-	assert.equal(dataSizeCap(12.75 * GiB), 12);
-	assert.equal(parseDataSize("12", 4, dataSizeCap(12.75 * GiB)), 12);
-	assert.equal(parseDataSize("13", 4, dataSizeCap(12.75 * GiB)), undefined);
-	assert.equal(dataSizeCap(8 * GiB, 20), 20, "a reduced quota cannot shrink a saved disk");
-	assert.equal(parseDataSize("20", 20, dataSizeCap(8 * GiB, 20)), 20);
-	assert.equal(parseDataSize("19", 20, dataSizeCap(8 * GiB, 20)), undefined);
-	assert.equal(parseDataSize("21", 20, dataSizeCap(8 * GiB, 20)), undefined);
+	const cap = (quota, have = 0) => dataSizeCap(quota === undefined ? undefined : { quota }, 0, have);
+	assert.equal(cap(undefined), Infinity);
+	assert.equal(cap(2 * GiB), DATA_SIZE_DEFAULT);
+	assert.equal(cap(12.75 * GiB), 12);
+	assert.equal(parseDataSize("12", 4, cap(12.75 * GiB)), 12);
+	assert.equal(parseDataSize("13", 4, cap(12.75 * GiB)), undefined);
+	assert.equal(cap(8 * GiB, 20), 20, "a reduced quota cannot shrink a saved disk");
+	assert.equal(parseDataSize("20", 20, cap(8 * GiB, 20)), 20);
+	assert.equal(parseDataSize("19", 20, cap(8 * GiB, 20)), undefined);
+	assert.equal(parseDataSize("21", 20, cap(8 * GiB, 20)), undefined);
 	assert.equal(parseDataSize("1025", 4, Infinity), undefined);
 	assert.equal(parseDataSize("1024", 2048, 2048), undefined);
 });
 
 test("whole-GiB choices cannot shrink fractional imports or round their quota up", () => {
 	const GiB = 1073741824;
-	const range = (quota, have) => dataSizeRange(quota === undefined ? undefined : quota * GiB, have);
+	const cap = (quota, have = 0) => dataSizeCap(quota === undefined ? undefined : { quota }, 0, have);
+	const range = (quota, have) => dataSizeRange(cap(quota === undefined ? undefined : quota * GiB, have), have);
 	assert.deepEqual(range(undefined, 0), { min: 4, max: 1024 });
 	assert.deepEqual(range(20, 7.5), { min: 8, max: 20 });
 	assert.deepEqual(range(undefined, 7.5), { min: 8, max: 1024 });
@@ -69,6 +74,9 @@ test("whole-GiB choices cannot shrink fractional imports or round their quota up
 });
 
 test("custom size persists and URL overrides retain the existing defaults and off behavior", () => {
+	const config = readConfig("?datasize=7", {});
+	assert.equal(config.kernelUrl, "/unkernel.wasm");
+	assert.equal(config.kernelSmpUrl, "https://mirror.invalid/release/unkernel-smp.wasm.gz");
 	storage.clear();
 	assert.equal(saveSettings({ datasize: "12", data: "0" }), true);
 	assert.deepEqual(loadSettings(), { datasize: "12", data: "0" });
@@ -82,4 +90,10 @@ test("custom size persists and URL overrides retain the existing defaults and of
 	for (const text of ["", "-7", "+7", "7junk", "3", "1025", "4.5", "4e1"])
 		assert.equal(readConfig("?datasize=" + encodeURIComponent(text), {}).dataSizeGiB, DATA_SIZE_DEFAULT);
 	assert.equal(readConfig("", {}).dataSizeGiB, DATA_SIZE_DEFAULT);
+});
+
+test("a compatible Wisp relay can forward UDP by default and honor an explicit opt-out", () => {
+	assert.equal(readConfig("", {}).udp, true);
+	assert.equal(readConfig("?udp=0", {}).udp, false);
+	assert.equal(readConfig("?udp=1", { udp: "0" }).udp, true);
 });

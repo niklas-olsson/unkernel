@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Niklas Olsson
+// Copyright (C) 2026 the unkernel contributors
 // Runs the browser input adapter and real wland wasm against a minimal Wayland
 // client on an in-memory link. No dev server, kernel, guest image, or VM.
 import assert from "node:assert/strict";

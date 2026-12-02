@@ -16,6 +16,9 @@
 // VERCEL is set, unless KW_LOCAL=1; KW_LOCAL=0 never); else the newest
 // GitHub release (KW_KERNEL_RELEASE=<tag>: that one), whose files the page
 // loads from the release mirror (KW_MIRROR); GITHUB_TOKEN for the API.
+// KW_WISP=<url>[,<url>...]: the page's default Wisp servers (__KW_WISP__,
+// src/net.ts) instead of the project's, which refuses other origins; a
+// relative URL (/wisp/) is on the page's own origin.
 //
 // The guest GL renderer (virgl.mjs and virgl.wasm, scripts/kernel.ts; only
 // with the page's GL option are they fetched): the dev server answers
@@ -220,7 +223,8 @@ export default defineConfig({
 			name: "unkernel:kernel",
 			async config(_, { command }) {
 				checkout = await buildInfo(command === "serve");
-				return { define: { __KW_BUILD__: JSON.stringify(checkout) } };
+				const wisp = (process.env.KW_WISP ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+				return { define: { __KW_BUILD__: JSON.stringify(checkout), __KW_WISP__: JSON.stringify(wisp) } };
 			},
 			configureServer(server) {
 				// /distros/<name>.erofs with Range support and as they are (erofs
@@ -306,7 +310,6 @@ export default defineConfig({
 					`export const kernelUrl = ${up};`,
 					`export const kernelSmpUrl = ${smp};`,
 					`export const glUrl = ${gl};`,
-					`export const glBundleSha256 = ${JSON.stringify(s.gl?.sha256 ?? null)};`,
 					`export const vkShaderUrl = ${vk};`,
 					`export const distros = ${JSON.stringify(distros)};`,
 				].join("\n");
@@ -327,8 +330,8 @@ export default defineConfig({
 			},
 		},
 		{
-			// Nitro's dev renderer answers every page with index.html: profile.html
-			// and smp-probe.html here (a build emits them as pages of their own,
+			// Nitro's dev renderer answers every page with index.html. Serve the
+			// standalone entries here (a build emits them as pages of their own,
 			// build.rollupOptions above).
 			name: "unkernel:profile-page",
 			configureServer(server) {

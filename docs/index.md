@@ -73,7 +73,7 @@ Anything a program relies on, from `/proc` and `epoll` to cgroups and overlayfs,
 - **Linux's own file systems**: ext4, overlayfs, tmpfs, loop devices, FUSE, and 9p. The root file system is an overlay: a read-only distro image under your changes, which go to a persistent ext4 disk.
 - **Linux's own TCP/IP stack**, with DHCP and DNS, reaching the internet through your host's sockets or a Wisp proxy.
 - **cgroups, namespaces, userfaultfd, fanotify and TUN**: enough for systemd to boot Ubuntu 26.10 to `multi-user.target`.
-- **Devices**: a framebuffer, evdev keyboard, mouse and touch, sound through ALSA, AF_VSOCK, shared memory with the host, and guest GL and Vulkan on the page's WebGL2 and WebGPU.
+- **Devices**: a framebuffer, evdev keyboard, mouse and touch, sound and a microphone through ALSA, a V4L2 camera, AF_VSOCK, shared memory with the host, a virtio-gpu with guest GL and Vulkan on the page's WebGL2 and WebGPU, VA-API video on WebCodecs, and serial ports, Bluetooth and USB devices from Web Serial, Web Bluetooth and WebUSB.
 - **aarch64 user space**: ARMv8.0-A with FP and AdvSIMD plus the crypto, CRC32 and LSE atomics extensions, so distribution binaries run unchanged.
 
 ## How it works
@@ -98,6 +98,21 @@ Most "Linux in the browser" projects emulate a whole PC (faithful but slow), emu
 
 unkernel needs [JSPI](https://github.com/WebAssembly/js-promise-integration): Node 24+, Chrome / Edge 137+, Firefox 153+, or Safari 27+ (and any browser on iOS/iPadOS 27).
 
+## Credits
+
+Made with ♥ by [Pooya Parsa](https://x.com/_pi0_) ([pi0](https://github.com/pi0)), sponsored by [▲ Vercel](https://vercel.com/open-source-program).
+
+Thanks to:
+
+- [Kernarium](https://github.com/imxieyi/Kernarium), for the idea: a native kernel with emulated user space behind a software MMU.
+- [linux-wasm](https://github.com/joelseverin/linux-wasm) by Joel Severin, for the `arch/wasm` port this kernel grew from, the wasm-ld linker-script patches and the Kbuild toolchain wrapper.
+- [iSH](https://github.com/ish-app/ish) and [v86](https://github.com/copy/v86), for showing how to build a fast user-mode emulator and a wasm JIT.
+- [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) and [Mesa](https://mesa3d.org/), for guest GL: Mesa's virgl driver in the guest, and virglrenderer compiled to wasm with [Emscripten](https://emscripten.org/), rendering on WebGL2 in the page.
+- [Alpine Linux](https://alpinelinux.org/) and [Debian](https://www.debian.org/), the distributions it boots, packed with [erofs-utils](https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git), [LZ4](https://github.com/lz4/lz4) and [Zstandard](https://github.com/facebook/zstd).
+- [wland](https://github.com/pithings/wland), the Wayland compositor that brings the guest's windows to the page, and [wterm](https://wterm.dev/), the page's terminals.
+- [Zig](https://ziglang.org/), [LLVM](https://llvm.org/) and [Binaryen](https://github.com/WebAssembly/binaryen), which build it; [React](https://react.dev/), [Tailwind CSS](https://tailwindcss.com/), [Vite](https://vite.dev/), [Nitro](https://nitro.build/) and the [Geist](https://vercel.com/font) fonts, which make the page.
+- [Wisp](https://github.com/MercuryWorkshop/wisp-protocol), the protocol behind the guest's network in the browser.
+
 ## License
 
-The project is GPL-2.0-or-later unless a file says otherwise. The JavaScript SDK and page are MIT, so you can embed them anywhere. The npm package ships a Linux kernel (GPL-2.0) with a small base system, so it is `MIT AND GPL-2.0-only`.
+See [LICENSE](https://github.com/pithings/unkernel/blob/main/LICENSE) and [LICENSE-MIT](https://github.com/pithings/unkernel/blob/main/LICENSE-MIT).

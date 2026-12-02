@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Niklas Olsson
+// Copyright (C) 2026 the unkernel contributors
 import type { TerminalApp } from "../types.ts";
 import { chromiumCommand, chromiumRuntime } from "../browsers/chromium.ts";
 

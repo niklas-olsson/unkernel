@@ -220,9 +220,10 @@ test("the translator: a compute shader to WGSL", { skip: !existsSync(wasm) && `n
 	assert.throws(() => t.translate(new Uint8Array(16), { stage: "compute", entryPoint: "main" }));
 });
 
-test("Vulkan present readback releases staging after a failed map and packs rows on retry", async () => {
+test("readTexture: the staging buffer is destroyed when mapAsync fails, and rows are packed on a retry", async () => {
 	const events: string[] = [];
 	const error = new Error("map rejected");
+	// 1x2 texels of 4 bytes: each row padded to 256 bytes in the staging buffer.
 	const mapped = new Uint8Array(512);
 	mapped.set([1, 2, 3, 4]);
 	mapped.set([5, 6, 7, 8], 256);
@@ -251,11 +252,11 @@ test("Vulkan present readback releases staging after a failed map and packs rows
 		}),
 		queue: { submit: () => events.push("submit") },
 	};
-	const c = { dev } as Conn;
-	const frame = { tex: texture, info: { bpb: 4 } };
-	await assert.rejects(readTexture(c, frame, 0, 0, 1, 2), error);
+	const c = { dev } as unknown as Conn;
+	const img = { tex: texture, info: { bpb: 4 } };
+	await assert.rejects(readTexture(c, img, 0, 0, 1, 2), error);
 	assert.deepEqual(events.splice(0), ["submit", "map", "destroy"]);
 	fail = false;
-	assert.deepEqual(await readTexture(c, frame, 0, 0, 1, 2), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8));
+	assert.deepEqual(await readTexture(c, img, 0, 0, 1, 2), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8));
 	assert.deepEqual(events, ["submit", "map", "unmap", "destroy"]);
 });

@@ -6,7 +6,9 @@
 // Mesa's EGL (libegl1,
 // libegl-mesa0), which the package does not pull in, lets its GPU process
 // run on guest GL (virgl), else it renders in software (.agents/web.md,
-// Wayland desktop). The largest app here: about 700 MiB installed, 180 MiB
+// Wayland desktop). libva (libva2, libva-drm2), which it loads but does not
+// depend on, lets it decode video on VA-API (kwva), else it decodes in
+// software. The largest app here: about 700 MiB installed, 180 MiB
 // to download (the image's package lists, 2026-11-22), and it wants the
 // page's 2 GiB of memory; its window maps 10 to 14 s after the start.
 // It runs in a session bus of its own (dbus-run-session), else it logs a
@@ -36,7 +38,7 @@ function scaleFlag(): string {
 
 export const chromiumRuntime = {
 	needs: { net: true, wayland: true },
-	packages: { debian: ["chromium", "libegl1", "libegl-mesa0", "fonts-liberation", "dbus-daemon"] },
+	packages: { debian: ["chromium", "libegl1", "libegl-mesa0", "libva2", "libva-drm2", "fonts-liberation", "dbus-daemon"] },
 } satisfies Pick<TerminalApp, "needs" | "packages">;
 
 export function chromiumCommand(flags: string): string {
