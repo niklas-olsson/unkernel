@@ -272,7 +272,7 @@ wasm speed, under unmodified binaries with a real MMU.
 | Approach | Kernel | User space | MMU |
 | --- | --- | --- | --- |
 | Whole-machine emulators (v86, JSLinux, container2wasm, QEMU's wasm build) | Linux, emulated | unmodified, emulated | emulated |
-| Syscall emulators | none: a runtime reimplements the syscalls | unmodified, emulated | the runtime's own |
+| Syscall emulators (WebVM / CheerpX) | none: a runtime reimplements the syscalls | unmodified, emulated | the runtime's own |
 | POSIX runtimes for wasm (Wasmer WASIX, WebContainers, BrowserPod) | none: a runtime provides the syscalls | rebuilt for wasm, or JavaScript | none |
 | Linux without an MMU (linux-wasm, tombl/linux, WasmLinux (LKL)) | Linux, native wasm | rebuilt for wasm | none |
 | **unkernel** | **Linux, native wasm** | **unmodified aarch64, emulated** | **real page tables** |
@@ -508,7 +508,8 @@ executable `/usr/local/sbin/kw-init` or `/sbin/init` that runs
 `exec()`, `spawn()` and mounts; both come from the base, laid over the
 image), plus `/usr/lib/kw-distro` (a name of `[a-z0-9]+`) for its changes
 to be kept on a data disk, and optionally an account `user` with `sudo`
-without a password (programs run as root without it). The build of the
+without a password (programs run as root without it, and the SDK logs a
+warning). The build of the
 released images (`guest/build.sh distro`, [guest/README.md](guest/README.md),
 Adding a distro) is the reference; those also carry a header that tells
 the SDK which part of the image a boot reads, to fetch it ahead over HTTP.
@@ -540,7 +541,9 @@ distro images programs run as the user `user` (uid 1000, in
 `/home/user`), who has `sudo` without a password; pass `user: "root"` (or
 another name or uid) to run as someone else. The default is the account
 `user` where the guest's `/etc/passwd` has one, and root otherwise: the
-base shell is root's, and so is an image of your own without that account.
+base shell is root's, and so is an image of your own without that account,
+for which the SDK logs one warning per kernel (through `log`) at the first
+program that names no `user`.
 
 A program gets a fixed environment, not a login shell's: the account's
 `HOME`, `USER`, `LOGNAME` and `SHELL`, a `PATH` of `/run/kw/bin`,
